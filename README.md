@@ -5,12 +5,15 @@ runvil gateway. It is the generic form of `paperweight`: instead of one
 embedded prompt and a paper-store lookup, it takes any prompt file and any
 input file.
 
-Every run has these tools available:
+Every run can declare these Packs under `uses:`:
 
-- `web/search` and `web/fetch`, through the gateway.
-- One MCP Plugin per server in `mcp.json`, named after the server, so the
-  tools of a server named `wg21-papers` are `wg21-papers/<tool>`.
-- `runvil/subagents`.
+- `web`, with `web/search` and `web/fetch`, through the gateway.
+- `mcp`, one Pack over every server in `mcp.json`, with
+  `mcp/get_dynamic_tools`, which lists each server's namespace, status,
+  and tools, and `mcp/call_dynamic_tool`, which calls a server's tool by
+  `namespace` and `toolName`. A namespace is the server's name as
+  `mcp.json` writes it.
+- `subagents`, which every run has built in.
 
 ## Build
 
@@ -23,7 +26,11 @@ cargo build --release
 
 ## Run
 
-`RUNVIL_GATEWAY_URL` and `RUNVIL_GATEWAY_API_KEY` must be set.
+`runvil` attaches to the local gateway through its discovery file in
+`~/.runvil/run`, so start `~/Runvil/runvil-gateway` (or Runvil) first.
+`RUNVIL_GATEWAY_URL` overrides the gateway's address and
+`RUNVIL_GATEWAY_API_KEY` its key; either may be set alone, and what is
+unset comes from the discovery file.
 
 ```
 runvil <PROMPT> [--input <PATH>] [--args <TEXT>] [--output <PATH>] [--model <ID>] [--mcp <PATH>] [--verbose]
@@ -40,8 +47,8 @@ runvil <PROMPT> [--input <PATH>] [--args <TEXT>] [--output <PATH>] [--model <ID>
   `mcp.json` beside the executable, in the working directory, or in
   `~/.runvil`. Values may use `${env:NAME}`.
 - Without `--verbose` only the output and any error are printed.
-  `--verbose` prints the MCP file in use and every run event, with every
-  tool call, tool result, Lua log, and model reply, to stderr.
+  `--verbose` prints the gateway and MCP file in use and every run event,
+  with every tool call, tool result, Lua log, and model reply, to stderr.
 
 Ctrl-C cancels the run and exits with status 130.
 

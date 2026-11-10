@@ -8,19 +8,22 @@
 //! declares no `output:` file writes the run's final text instead. The run
 //! takes its name from the prompt's file stem.
 //!
-//! The gateway credentials `RUNVIL_GATEWAY_URL` (the gateway origin; a
-//! trailing `/v1` is dropped) and `RUNVIL_GATEWAY_API_KEY` must both be
-//! set: every model round and web search goes through the gateway.
-//! `--model` selects the gateway model; without it, the run binds the first
-//! chat model the gateway lists.
+//! Every model round and web search goes through the gateway: by default
+//! the local gateway, found through its discovery file in `~/.runvil/run`.
+//! `RUNVIL_GATEWAY_URL` (the gateway origin; a trailing `/v1` is dropped)
+//! overrides its address and `RUNVIL_GATEWAY_API_KEY` its key; either may
+//! be set alone, and what is unset comes from the discovery file. `--model` selects the
+//! gateway model; without it, the run binds the first chat model the
+//! gateway lists.
 //!
-//! Every run has the `web` Plugin installed, which gives it `web/fetch` and
-//! `web/search`, and one MCP Plugin per server of the MCP file (see
-//! [`mcp`]), named after the server. Without `--verbose` only the output
-//! and any error are printed; `--verbose` adds, on stderr, the MCP file in
-//! use and every run event with its tool calls, full tool results, Lua log
-//! messages, and model replies. Ctrl-C cancels the run and exits with
-//! status 130.
+//! Every run can declare the `web` Pack, which gives it `web/fetch` and
+//! `web/search`, the `mcp` Pack over every server of the MCP file (see
+//! [`mcp`]), which gives it `mcp/get_dynamic_tools` and
+//! `mcp/call_dynamic_tool`, and the built-in `subagents`. Without
+//! `--verbose` only the output and any error are printed; `--verbose`
+//! adds, on stderr, the gateway and MCP file in use and every run event
+//! with its tool calls, full tool results, Lua log messages, and model
+//! replies. Ctrl-C cancels the run and exits with status 130.
 
 mod mcp;
 mod progress;
@@ -36,13 +39,14 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use harness::plugin::{HostContext, HostServices, PluginId, PluginRegistry};
+use harness::pack::{HostContext, HostServices, PackRegistry};
 use harness::record::RunOutcome;
 use harness::vfs::VfsRef;
 use harness::{BoxFuture, Harness, HostSnapshot, OutputError, RunControl, RunRequest, Timer};
 use harness_gateway_client::{GatewayBroker, GatewayEndpoint, GatewaySearch, SecretString};
 use plugin_web::SEARCH_PROVIDER;
 use runvil_plugin::{ServiceKey, TOKIO_RUNTIME};
+use serde_json::Value;
 
 use crate::progress::ProgressRecorder;
 
@@ -110,14 +114,17 @@ async fn main() -> ExitCode {
 /// Runs the prompt `cli` names and writes its declared output.
 ///
 /// # Errors
-/// Returns an error if either gateway variable is unset or blank, the
-/// prompt, input, or MCP file cannot be read, the gateway model list cannot
+/// Returns an error if a gateway variable is unset and no local gateway is
+/// running, the prompt, input, or MCP file cannot be read, the gateway model list cannot
 /// be fetched or omits the selected model, the run fails, the run is
 /// cancelled ([`Cancelled`]), the prompt did not produce its declared
 /// output, or the output cannot be written.
 async fn run(cli: Cli) -> Result<()> {
     let name = prompt_name(&cli.prompt)?;
-    let (base_url, key) = gateway_from_env()?;
+    let (base_url, key) = gateway()?;
+    if cli.verbose {
+        eprintln!("gateway at {base_url}");
+    }
     let source = tokio::fs::read_to_string(&cli.prompt)
         .await
         .with_context(|| format!("read prompt file {}", cli.prompt.display()))?;
@@ -136,12 +143,12 @@ async fn run(cli: Cli) -> Result<()> {
             }
             mcp::read_servers(&path)?
         }
-        None => Vec::new(),
+        None => Value::Null,
     };
 
-    let endpoint = GatewayEndpoint::new(&format!("{base_url}/v1"))
-        .context("read the gateway URL from RUNVIL_GATEWAY_URL")?;
-    let key = SecretString::new(key).context("read the gateway key from RUNVIL_GATEWAY_API_KEY")?;
+    let endpoint =
+        GatewayEndpoint::new(&format!("{base_url}/v1")).context("read the gateway URL")?;
+    let key = SecretString::new(key).context("read the gateway key")?;
     let host = host_context(
         host_services(GatewaySearch::new(endpoint.clone(), key.clone())),
         servers,
@@ -174,7 +181,9 @@ async fn run(cli: Cli) -> Result<()> {
 
     let final_text = match report.outcome {
         RunOutcome::Completed { final_text } => final_text,
-        RunOutcome::Failed { kind, message } => bail!("run failed ({kind}): {message}"),
+        RunOutcome::Failed { kind, message } => {
+            bail!("run failed ({}): {message}", kind.as_str())
+        }
         RunOutcome::Cancelled => return Err(Cancelled.into()),
     };
     let text = match report.output {
@@ -209,37 +218,22 @@ fn host_services(search: GatewaySearch) -> HostServices {
     services
 }
 
-/// Installs the native Plugins, `web`, and one MCP Plugin per server in
-/// `servers`, each under its name lowercased.
+/// Builds the Host over the `web` Pack and the `mcp` Pack, with `servers`,
+/// the `mcpServers` object of the MCP file, as its configuration. The
+/// built-in `subagents` comes with every registry.
 ///
-/// A Plugin that fails to install is reported to stderr and left out; a
-/// run that declares it under `plugins:` then fails at startup naming it.
-fn host_context(services: HostServices, servers: Vec<(String, serde_json::Value)>) -> HostContext {
-    let mut plugins = PluginRegistry::new();
-    for plugin in [plugin_web::PLUGIN, plugin_mcp::PLUGIN] {
-        if let Err(error) = plugins.add(plugin) {
-            eprintln!("warning: the {} Plugin was not added: {error}", plugin.fqn);
-        }
+/// A Plugin that inserts no Pack is reported to stderr; a run that declares
+/// its Pack under `uses:` then fails at startup naming it.
+fn host_context(services: HostServices, servers: Value) -> HostContext {
+    let mut packs = PackRegistry::new();
+    if let Err(error) = plugin_web::install(&mut packs, Value::Null) {
+        eprintln!("warning: the web Plugin inserted no Pack: {error}");
     }
-    let mut host = HostContext::new(plugins, services);
-    for fqn in ["runvil/subagents", plugin_web::PLUGIN.fqn] {
-        if let Err(error) = host.install(fqn, None, serde_json::Value::Null) {
-            eprintln!("warning: the {fqn} Plugin was not installed: {error}");
-        }
+    let config = Value::Object(serde_json::Map::from_iter([("mcp".to_owned(), servers)]));
+    if let Err(error) = plugin_mcp::install(&mut packs, config) {
+        eprintln!("warning: the mcp Plugin inserted no Pack: {error}");
     }
-    for (server, entry) in servers {
-        let id = match PluginId::parse(&server.to_ascii_lowercase()) {
-            Ok(id) => id,
-            Err(error) => {
-                eprintln!("warning: the MCP server {server:?} was skipped: {error}");
-                continue;
-            }
-        };
-        if let Err(error) = host.install(plugin_mcp::PLUGIN.fqn, Some(id), entry) {
-            eprintln!("warning: the MCP server {server:?} was not installed: {error}");
-        }
-    }
-    host
+    HostContext::new(packs, services)
 }
 
 /// Cancels the run on the first Ctrl-C.
@@ -291,19 +285,57 @@ fn selected_model(model: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Reads the gateway environment, requiring both variables.
-fn gateway_from_env() -> Result<(String, String)> {
-    let endpoint = env_optional("RUNVIL_GATEWAY_URL")?;
-    let token = env_optional("RUNVIL_GATEWAY_API_KEY")?;
-    let endpoint = endpoint.map(|value| gateway_origin(&value));
-    let token = token.map(|value| value.trim().to_owned());
+/// Returns the gateway origin and key: each from its environment variable
+/// when set, else from the local gateway's discovery file.
+fn gateway() -> Result<(String, String)> {
+    let endpoint = env_optional("RUNVIL_GATEWAY_URL")?
+        .map(|value| gateway_origin(&value))
+        .filter(|value| !value.is_empty());
+    let token = env_optional("RUNVIL_GATEWAY_API_KEY")?
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
     match (endpoint, token) {
-        (Some(endpoint), Some(token)) if !endpoint.is_empty() && !token.is_empty() => {
-            Ok((endpoint, token))
+        (Some(endpoint), Some(token)) => Ok((endpoint, token)),
+        (endpoint, token) => {
+            let (local_endpoint, local_token) = local_gateway()?;
+            Ok((
+                endpoint.unwrap_or(local_endpoint),
+                token.unwrap_or(local_token),
+            ))
         }
+    }
+}
+
+/// Returns the origin and key of the gateway running on this machine, read
+/// from the discovery file it writes once bound, `~/.runvil/run/gateway.json`.
+///
+/// # Errors
+/// Returns an error when the home directory is unknown, no gateway wrote
+/// the file, or the file lacks a port or key.
+fn local_gateway() -> Result<(String, String)> {
+    let path = std::env::home_dir()
+        .context("find the home directory")?
+        .join(".runvil/run/gateway.json");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => bail!(
+            "no local gateway is running: start ~/Runvil/runvil-gateway, or set \
+             RUNVIL_GATEWAY_URL and RUNVIL_GATEWAY_API_KEY for another gateway"
+        ),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("read the gateway discovery file {}", path.display()));
+        }
+    };
+    let file: Value = serde_json::from_str(&text)
+        .with_context(|| format!("parse the gateway discovery file {}", path.display()))?;
+    let port = file["port"].as_u64().filter(|port| *port > 0);
+    let key = file["api_key"].as_str().filter(|key| !key.is_empty());
+    match (port, key) {
+        (Some(port), Some(key)) => Ok((format!("http://127.0.0.1:{port}"), key.to_owned())),
         _ => bail!(
-            "RUNVIL_GATEWAY_URL and RUNVIL_GATEWAY_API_KEY must both be set: \
-             every model round goes through the gateway"
+            "the gateway discovery file {} has no port or key",
+            path.display()
         ),
     }
 }

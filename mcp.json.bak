@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "wg21-papers": {
+      "url": "https://wg21.org/mailing/mcp",
+      "headers": {
+        "Authorization": "Bearer ${env:PAPER_MCP_TOKEN}"
+      }
+    },
+    "everything": {
+      "url": "http://127.0.0.1:3001/mcp"
+    }
+  }
+}

@@ -43,29 +43,28 @@ fn discover(dirs: &[Option<PathBuf>]) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// Reads the `mcpServers` entries of the file at `path`, in name order, as
-/// each server's name and its entry.
+/// Reads the `mcpServers` object of the file at `path`.
 ///
-/// The entries are passed on as they stand; the MCP Plugin validates each
-/// one when it is installed.
+/// The entries are passed on as they stand; the `mcp` Pack validates each
+/// one when it is built.
 ///
 /// # Errors
 /// Returns an error when the file cannot be read, is not JSON, or has no
 /// `mcpServers` object.
-pub(crate) fn read_servers(path: &Path) -> Result<Vec<(String, Value)>> {
+pub(crate) fn read_servers(path: &Path) -> Result<Value> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("read the MCP file {}", path.display()))?;
     parse_servers(&text).with_context(|| format!("read the MCP file {}", path.display()))
 }
 
-/// Returns the `mcpServers` entries of an `mcp.json` document.
-fn parse_servers(text: &str) -> Result<Vec<(String, Value)>> {
+/// Returns the `mcpServers` object of an `mcp.json` document.
+fn parse_servers(text: &str) -> Result<Value> {
     let document: Value = serde_json::from_str(text).context("the file is not valid JSON")?;
     let Value::Object(mut top) = document else {
         bail!("the file must be a JSON object, got {}", kind(&document));
     };
     match top.remove("mcpServers") {
-        Some(Value::Object(servers)) => Ok(servers.into_iter().collect()),
+        Some(servers @ Value::Object(_)) => Ok(servers),
         Some(other) => bail!("`mcpServers` must be a JSON object, got {}", kind(&other)),
         None => bail!("the file has no `mcpServers` object"),
     }
@@ -96,20 +95,13 @@ mod tests {
             "wg21-papers": {"url": "https://example.org/mcp"},
             "Other": {"url": "https://other.example/mcp", "headers": {"x": "y"}}
         }}"#;
-        let mut servers = parse_servers(text).unwrap_or_else(|e| panic!("parse: {e}"));
-        servers.sort_by(|a, b| a.0.cmp(&b.0));
+        let servers = parse_servers(text).unwrap_or_else(|e| panic!("parse: {e}"));
         assert_eq!(
             servers,
-            [
-                (
-                    "Other".to_owned(),
-                    json!({"url": "https://other.example/mcp", "headers": {"x": "y"}})
-                ),
-                (
-                    "wg21-papers".to_owned(),
-                    json!({"url": "https://example.org/mcp"})
-                ),
-            ]
+            json!({
+                "Other": {"url": "https://other.example/mcp", "headers": {"x": "y"}},
+                "wg21-papers": {"url": "https://example.org/mcp"}
+            })
         );
     }
 
