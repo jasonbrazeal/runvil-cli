@@ -4,9 +4,8 @@
 
 use std::io::{self, Write as _};
 
-use harness::record::{
-    Record, RecordKind, RecorderFuture, RunId, RunMeta, RunOutcome, RunRecorder,
-};
+use runvil::harness::{Record, RecordKind, RunId, RunMeta, RunRecorder};
+use runvil::{BoxFuture, Error};
 
 /// A recorder that, when `verbose`, prints each event of the run to stderr
 /// as the Harness records it, and keeps nothing.
@@ -17,18 +16,22 @@ pub(crate) struct ProgressRecorder {
 }
 
 impl RunRecorder for ProgressRecorder {
-    fn begin_run(&self, _meta: RunMeta) -> RecorderFuture<'_, RunId> {
+    fn begin_run(&self, _meta: RunMeta) -> BoxFuture<'_, Result<RunId, Error>> {
         Box::pin(async { Ok(RunId::from_raw(1)) })
     }
 
-    fn append(&self, _run: RunId, record: Record) -> RecorderFuture<'_, ()> {
+    fn append(&self, _run: RunId, record: Record) -> BoxFuture<'_, Result<(), Error>> {
         if self.verbose && record.kind == RecordKind::Event {
             print_progress(&record.payload);
         }
         Box::pin(async { Ok(()) })
     }
 
-    fn end_run(&self, _run: RunId, _outcome: RunOutcome) -> RecorderFuture<'_, ()> {
+    fn end_run(
+        &self,
+        _run: RunId,
+        _result: Result<String, Error>,
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async { Ok(()) })
     }
 }

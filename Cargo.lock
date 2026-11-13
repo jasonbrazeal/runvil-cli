@@ -214,10 +214,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "build-ceiling"
-version = "0.3.0"
-
-[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -738,28 +734,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness"
-version = "0.3.0"
-dependencies = [
- "harness-plugin-loader",
- "harness-runner",
- "runvil",
- "runvil-plugin",
-]
-
-[[package]]
 name = "harness-gateway-client"
 version = "0.3.0"
 dependencies = [
  "async-trait",
  "bytes",
- "harness",
  "plugin-web",
  "reqwest",
  "runvil",
  "serde",
  "serde_json",
- "thiserror",
  "tokio",
  "url",
 ]
@@ -770,7 +754,8 @@ version = "0.3.0"
 dependencies = [
  "libloading",
  "runvil-plugin",
- "thiserror",
+ "runvil-plugin-sys",
+ "serde_json",
 ]
 
 [[package]]
@@ -779,11 +764,9 @@ version = "0.3.0"
 dependencies = [
  "futures-util",
  "rand 0.9.5",
- "runvil",
+ "runvil-engine",
  "runvil-plugin",
  "serde_json",
- "sha2",
- "thiserror",
  "tracing",
 ]
 
@@ -1796,9 +1779,9 @@ dependencies = [
 
 [[package]]
 name = "rmcp"
-version = "3.5.1"
+version = "3.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab5023804cbe0304cbe06197ac16e645a0a0d0ffa2953bf735c15c2fa0213350"
+checksum = "d24a7e92f4bcaa36b97fa93c4fa7ca8f3e669eced949345b3462dba333c7f909"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1806,10 +1789,12 @@ dependencies = [
  "futures",
  "http",
  "indexmap",
+ "libc",
  "pin-project-lite",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "sse-stream",
  "thiserror",
  "tokio",
@@ -1822,13 +1807,10 @@ dependencies = [
 name = "runvil"
 version = "0.3.0"
 dependencies = [
- "build-ceiling",
+ "harness-plugin-loader",
+ "harness-runner",
  "runvil-engine",
- "runvil-lua",
- "runvil-model-client",
- "runvil-prompt",
- "runvil-types",
- "runvil-vfs",
+ "runvil-plugin",
 ]
 
 [[package]]
@@ -1837,11 +1819,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "harness",
  "harness-gateway-client",
  "plugin-mcp",
  "plugin-web",
- "runvil-plugin",
+ "runvil",
  "serde_json",
  "tempfile",
  "tokio",
@@ -1851,73 +1832,91 @@ dependencies = [
 name = "runvil-engine"
 version = "0.3.0"
 dependencies = [
- "build-ceiling",
- "mlua",
- "regex",
  "runvil-lua",
  "runvil-model-client",
  "runvil-prompt",
+ "runvil-runtime",
  "runvil-types",
  "runvil-vfs",
- "serde",
- "serde_json",
- "thiserror",
 ]
 
 [[package]]
 name = "runvil-lua"
 version = "0.3.0"
 dependencies = [
- "build-ceiling",
  "mlua",
+ "runvil-markdown",
  "runvil-model-client",
  "runvil-types",
  "runvil-vfs",
  "serde",
  "serde_json",
- "thiserror",
+]
+
+[[package]]
+name = "runvil-markdown"
+version = "0.3.0"
+dependencies = [
+ "pulldown-cmark",
+ "serde_json",
+ "serde_yaml_ng",
 ]
 
 [[package]]
 name = "runvil-model-client"
 version = "0.3.0"
 dependencies = [
- "build-ceiling",
  "runvil-types",
  "serde",
  "serde_json",
- "thiserror",
 ]
 
 [[package]]
 name = "runvil-plugin"
 version = "0.3.0"
 dependencies = [
- "build-ceiling",
  "runvil-types",
  "runvil-vfs",
  "serde_json",
- "thiserror",
 ]
+
+[[package]]
+name = "runvil-plugin-sys"
+version = "0.4.0"
+source = "git+https://github.com/cppalliance/runvil-plugin-api?rev=03a9fa37d2fe690d42ee0aa5c7a8289173e8e0f2#03a9fa37d2fe690d42ee0aa5c7a8289173e8e0f2"
 
 [[package]]
 name = "runvil-prompt"
 version = "0.3.0"
 dependencies = [
- "build-ceiling",
  "pulldown-cmark",
  "runvil-lua",
  "runvil-types",
  "serde",
  "serde_yaml_ng",
- "thiserror",
+]
+
+[[package]]
+name = "runvil-runtime"
+version = "0.3.0"
+dependencies = [
+ "mlua",
+ "regex",
+ "runvil-lua",
+ "runvil-markdown",
+ "runvil-model-client",
+ "runvil-prompt",
+ "runvil-types",
+ "runvil-vfs",
+ "serde",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]
 name = "runvil-types"
 version = "0.3.0"
 dependencies = [
- "build-ceiling",
  "serde",
  "serde_json",
  "sha2",

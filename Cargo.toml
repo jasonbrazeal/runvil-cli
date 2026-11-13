@@ -3,7 +3,7 @@ name = "runvil-cli"
 description = "Run any runvil prompt from the command line through the gateway, with web and MCP tools"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.95"
 license = "BSL-1.0"
 publish = false
 
@@ -14,13 +14,12 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
-# The Harness and the crates a Host plugs into it, from a runvil
-# checkout beside this repository (../runvil).
-harness = { path = "../runvil/crates/harness" }
-harness-gateway-client = { path = "../runvil/crates/harness-gateway-client" }
-plugin-mcp = { path = "../runvil/crates/plugin-mcp" }
-plugin-web = { path = "../runvil/crates/plugin-web" }
-runvil-plugin = { path = "../runvil/crates/runvil-plugin" }
+# The Harness, the Gateway client, and the Plugins a Host links in, from a
+# runvil-harness checkout beside this repository (../runvil-harness).
+harness-gateway-client = { path = "../runvil-harness/crates/harness-gateway-client" }
+plugin-mcp = { path = "../runvil-harness/crates/plugin-mcp" }
+plugin-web = { path = "../runvil-harness/crates/plugin-web" }
+runvil = { path = "../runvil-harness/crates/runvil" }
 serde_json = "1.0.151"
 tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "signal", "fs", "time"] }
 

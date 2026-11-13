@@ -17,8 +17,8 @@ Every run can declare these Packs under `uses:`:
 
 ## Build
 
-`runvil` builds against a runvil checkout beside this repository, at
-`../runvil`.
+`runvil` builds against a runvil-harness checkout beside this repository,
+at `../runvil-harness`.
 
 ```
 cargo build --release
@@ -33,10 +33,13 @@ cargo build --release
 unset comes from the discovery file.
 
 ```
-runvil <PROMPT> [--input <PATH>] [--args <TEXT>] [--output <PATH>] [--model <ID>] [--mcp <PATH>] [--verbose]
+runvil <PROMPT> [--input <PATH>] [--file <NAME=PATH>]... [--args <TEXT>] [--output <PATH>] [--model <ID>] [--mcp <PATH>] [--verbose]
 ```
 
 - `--input` is written to the prompt's declared `input:` file.
+- `--file NAME=PATH` puts the file at PATH in the run's store as NAME
+  before the run starts; repeat it for each file. A prompt that needs more
+  than its one `input:` file reads the others with `store.read`.
 - `--args` is the run's argument text: a JSON object for a prompt that
   declares `args:`, or plain text.
 - The prompt's declared `output:` file goes to stdout, or to `--output`. A
