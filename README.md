@@ -28,7 +28,7 @@ cargo build --release
 ## Run
 
 `runvil` attaches to the local gateway through its discovery file in
-`~/.runvil/run`, so start `~/Runvil/runvil-gateway` (or Runvil) first.
+`~/.runvil/run`, so start the gateway first.
 `RUNVIL_GATEWAY_URL` overrides the gateway's address and
 `RUNVIL_GATEWAY_API_KEY` its key; either may be set alone, and what is
 unset comes from the discovery file.
@@ -73,4 +73,69 @@ one-page dossier:
 
 ```
 runvil prompts/paper-dossier.md --args '{"paper": "P4003R2", "focus": "frame allocation"}'
+```
+
+### The paperweight prompt
+
+The `paperweight` binary embeds `crates/paperweight/paperweight.md` from
+wg21-paperflow and looks the paper up in the paper store itself. To run that
+prompt manually through `runvil` instead, pass the paper's markdown text, not
+its id, as `args.paper`. `--args` must be a JSON object, so the file's text
+is wrapped into one first:
+
+```
+/home/jason/.local/bin/runvil /code/wg21-paperflow/crates/paperweight/paperweight.md --args "$(python3 -c 'import json,sys; print(json.dumps({"paper": open(sys.argv[1]).read()}))' /code/wg21-paperflow/data/paperstore/p0014r1.md)"
+```
+
+Or, with `jq`:
+
+```
+/home/jason/.local/bin/runvil /code/wg21-paperflow/crates/paperweight/paperweight.md --args "$(jq -Rs '{paper: .}' /code/wg21-paperflow/data/paperstore/p0014r1.md)"
+```
+
+The report is the run's final text, so it goes to stdout, or to `--output`.
+
+## The debian-dev VM
+
+On the debian-dev VM the binaries live in `/home/jason/.local/bin`:
+
+| Binary | What it is |
+|---|---|
+| `/home/jason/.local/bin/runvil` | This cli. |
+| `/home/jason/.local/bin/runvil-gateway` | The gateway, built from `/code/runvil-gateway` without the settings page (`--no-default-features --features local,web-search,stt`), so its build needs no Node modules. |
+| `/home/jason/.local/bin/paperweight` | paperweight, built from wg21-paperflow (`cargo build --release --locked -p paperweight`). |
+
+The gateway's config is `~/.runvil/gateway.toml`. It binds `127.0.0.1:8081`,
+and its `[server]` table holds its key. The gateway writes its discovery
+file, `~/.runvil/run/gateway.json`, once it is bound.
+
+The source checkouts are under `/code`: `runvil-cli`, `runvil-harness`,
+`runvil-plugin-web`, `runvil-gateway`, and `wg21-paperflow`, whose paper
+store is `/code/wg21-paperflow/data`. Builds go to a target directory under
+`/tmp`, so no build output lands in `/code`, and the binary is then copied
+into `/home/jason/.local/bin`:
+
+```
+CARGO_TARGET_DIR=/tmp/runvil-cli-target cargo build --release
+cp /tmp/runvil-cli-target/release/runvil /home/jason/.local/bin/runvil
+```
+
+Start the gateway in one terminal:
+
+```
+/home/jason/.local/bin/runvil-gateway --no-tray
+```
+
+Then, in another, run a prompt:
+
+```
+/home/jason/.local/bin/runvil /code/runvil-harness/prompts/hello.md
+```
+
+To run the `paperweight` binary on a paper, make sure `RUNVIL_GATEWAY_URL` is
+`http://127.0.0.1:8081/v1`, `RUNVIL_GATEWAY_API_KEY` is the gateway's key,
+and `WG21_DATA_DIR` is `/code/wg21-paperflow/data`, then:
+
+```
+/home/jason/.local/bin/paperweight P0014R1
 ```
