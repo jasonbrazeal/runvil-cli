@@ -14,12 +14,18 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
-# The Harness, the Gateway client, and the Plugins a Host links in, from a
+# The Harness, the Gateway client, and the MCP Plugin, from a
 # runvil-harness checkout beside this repository (../runvil-harness).
 harness-gateway-client = { path = "../runvil-harness/crates/harness-gateway-client" }
 plugin-mcp = { path = "../runvil-harness/crates/plugin-mcp" }
-plugin-web = { path = "../runvil-harness/crates/plugin-web" }
+# The web Plugin, linked in from a runvil-plugin-web checkout beside this
+# repository. `dll` is off, so the crate exports no `runvil_plugin` symbol
+# and the Host hands its entry point from `runvil-plugin-sdk` to the Harness.
+plugin-web = { path = "../runvil-plugin-web/crates/plugin-web", default-features = false }
 runvil = { path = "../runvil-harness/crates/runvil" }
+# Names the web Plugin's entry point. The contract crate sets `links`, so
+# this is the commit runvil-harness and runvil-plugin-web pin.
+runvil-plugin-sdk = { version = "0.7.0", git = "https://github.com/cppalliance/runvil-plugin-api", rev = "42c109fdc8bffd15ee6b6d7afcc04383aa27373a" }
 serde_json = "1.0.151"
 tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "signal", "fs", "time"] }
 

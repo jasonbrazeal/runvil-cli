@@ -1,15 +1,10 @@
 //! The `runvil` command: run any runvil prompt through the gateway.
 //!
-//! `runvil <PROMPT> [--input <PATH>] [--file <NAME=PATH>]... [--args <TEXT>]
-//! [--output <PATH>] [--model <ID>] [--mcp <PATH>] [--verbose]` runs the
-//! prompt file through the Harness. `--input` is written to the prompt's
-//! declared `input:` file, each `--file` puts one more file in the run's
-//! store under NAME before the run starts (a prompt reads it with
-//! `store.read`), `--args` is the run's argument text, and the prompt's
-//! declared `output:`
-//! file is written to stdout, or to `--output` when given. A prompt that
-//! declares no `output:` file writes the run's final text instead. The run
-//! takes its name from the prompt's file stem.
+//! `runvil <PROMPT> [--args <TEXT>] [--output <PATH>] [--model <ID>]
+//! [--mcp <PATH>] [--verbose]` runs the prompt file through the Harness.
+//! `--args` is the run's argument text, and the run's final text, the value
+//! the prompt returns, is written to stdout, or to `--output` when given.
+//! The run takes its name from the prompt's file stem.
 //!
 //! Every model round and web search goes through the gateway: by default
 //! the local gateway, found through its discovery file in `~/.runvil/run`.
@@ -38,23 +33,18 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use clap::Parser;
-use harness_gateway_client::{GatewayBroker, GatewayEndpoint, GatewaySearch, SecretString};
-use plugin_web::SEARCH_PROVIDER;
-use runvil::harness::{Packs, Timer};
-use runvil::plugin::{HostServices, PackRegistry, ServiceKey, TOKIO_RUNTIME};
-use runvil::vfs::{Origin, VfsRef};
-use runvil::{BoxFuture, Harness, Host, RunControl, RunSetup};
+use harness_gateway_client::{
+    GatewayBroker, GatewayEndpoint, SecretString, TokioTimer, provide_gateway_resources,
+};
+use plugin_web::Web;
+use runvil::harness::{FindFilePrompt, HostResources};
+use runvil::{Harness, Host, RunControl, RunSetup};
 use serde_json::Value;
 
 use crate::progress::ProgressRecorder;
-
-/// The key the Host's tokio runtime is provided under, for the Plugins
-/// that spawn their work on it.
-const RUNTIME: ServiceKey<tokio::runtime::Handle> = ServiceKey::new(TOKIO_RUNTIME);
 
 /// The command-line interface.
 #[derive(Debug, Parser)]
@@ -62,18 +52,11 @@ const RUNTIME: ServiceKey<tokio::runtime::Handle> = ServiceKey::new(TOKIO_RUNTIM
 struct Cli {
     /// The prompt file to run.
     prompt: PathBuf,
-    /// Write the file at PATH to the prompt's declared `input:` file.
-    #[arg(long, value_name = "PATH")]
-    input: Option<PathBuf>,
-    /// Put the file at PATH in the run's store as NAME before the run
-    /// starts. Repeat for each file; a prompt reads them with `store.read`.
-    #[arg(long = "file", value_name = "NAME=PATH", value_parser = parse_store_file)]
-    files: Vec<StoreFile>,
-    /// The prompt's arguments, passed verbatim: a JSON object for a prompt
-    /// that declares `args:`, or plain text.
-    #[arg(long, value_name = "TEXT", default_value = "")]
+    /// The prompt's arguments, passed verbatim as the text of one JSON
+    /// object, which the run checks against the prompt's `args:`.
+    #[arg(long, value_name = "JSON", default_value = "{}")]
     args: String,
-    /// Write the prompt's output to PATH instead of stdout.
+    /// Write the run's final text to PATH instead of stdout.
     #[arg(long, value_name = "PATH")]
     output: Option<PathBuf>,
     /// The gateway model id the prompt's model roles bind to; defaults to the
@@ -90,30 +73,6 @@ struct Cli {
     /// messages, and model replies. Without it only errors are printed.
     #[arg(short, long)]
     verbose: bool,
-}
-
-/// One `--file`: a file on disk and the store name the run sees it under.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct StoreFile {
-    /// The name in the run's store, such as `controversy_scan.json`.
-    name: String,
-    /// The file on disk whose text is stored.
-    path: PathBuf,
-}
-
-/// Parses `NAME=PATH` for `--file`.
-fn parse_store_file(text: &str) -> std::result::Result<StoreFile, String> {
-    let (name, path) = text
-        .split_once('=')
-        .ok_or_else(|| format!("expected NAME=PATH, got {text:?}"))?;
-    let name = name.trim();
-    if name.is_empty() || path.is_empty() {
-        return Err(format!("expected NAME=PATH, got {text:?}"));
-    }
-    Ok(StoreFile {
-        name: name.to_owned(),
-        path: PathBuf::from(path),
-    })
 }
 
 /// The run was cancelled by Ctrl-C before it completed.
@@ -141,32 +100,18 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Runs the prompt `cli` names and writes its declared output.
+/// Runs the prompt `cli` names and writes its final text.
 ///
 /// # Errors
 /// Returns an error if a gateway variable is unset and no local gateway is
-/// running, the prompt, input, or MCP file cannot be read, the gateway model list cannot
-/// be fetched or omits the selected model, the run fails, the run is
-/// cancelled ([`Cancelled`]), the prompt did not produce its declared
-/// output, or the output cannot be written.
+/// running, the prompt or MCP file cannot be read or parsed, the run fails,
+/// the run is cancelled ([`Cancelled`]), or the output cannot be written.
 async fn run(cli: Cli) -> Result<()> {
     let name = prompt_name(&cli.prompt)?;
     let (base_url, key) = gateway()?;
     if cli.verbose {
         eprintln!("gateway at {base_url}");
     }
-    let source = tokio::fs::read_to_string(&cli.prompt)
-        .await
-        .with_context(|| format!("read prompt file {}", cli.prompt.display()))?;
-    let input_text = match &cli.input {
-        Some(path) => Some(
-            tokio::fs::read_to_string(path)
-                .await
-                .with_context(|| format!("read input file {}", path.display()))?,
-        ),
-        None => None,
-    };
-    let vfs = seeded_store(&cli.files).await?;
     let servers = match mcp::locate(cli.mcp.as_deref())? {
         Some(path) => {
             if cli.verbose {
@@ -180,59 +125,49 @@ async fn run(cli: Cli) -> Result<()> {
     let endpoint =
         GatewayEndpoint::new(&format!("{base_url}/v1")).context("read the gateway URL")?;
     let key = SecretString::new(key).context("read the gateway key")?;
-    let services = host_services(GatewaySearch::new(endpoint.clone(), key.clone()));
-    let prompt_file = name.clone();
-    let host = Arc::new(Host {
-        packs: Packs::new(pack_registry(&services, servers)),
-        prompts: Arc::new(move |wanted: &str| {
-            if wanted == prompt_file {
-                Ok(source.clone())
-            } else {
-                let code = runvil::ErrorCode::NotFound;
-                Err(runvil::Error::new(
-                    code,
-                    format!("no prompt named {wanted}: runvil runs one prompt file"),
-                    code.prose(),
-                ))
-            }
-        }),
-        timer: Arc::new(TokioTimer),
-    });
+    let mut resources = HostResources::new();
+    let search = (endpoint.clone(), key.clone());
+    provide_gateway_resources(&mut resources, move || Some(search.clone()))
+        .context("offer the gateway's web search to the Plugins")?;
+    let runtime = tokio::runtime::Handle::current();
+    let host = Host::builder(FindFilePrompt::new(name.clone(), cli.prompt.clone()))
+        .with_resources(resources)
+        .with_plugin(runvil_plugin_sdk::entry::<Web>)
+        .with_rust_plugin(move |packs| plugin_mcp::install(packs, servers, runtime))
+        .build();
+    let _host = OffRuntimeDrop(Some(Arc::clone(&host)));
+    for failure in host
+        .plugin_reports()
+        .iter()
+        .flat_map(runvil::harness::PluginReport::failures)
+    {
+        eprintln!("warning: {}", failure.message);
+    }
     let prompt = host
         .parse(&name)
         .with_context(|| format!("parse the {name} prompt"))?;
-    let declares_output = prompt.frontmatter().output().is_some();
 
-    let setup = RunSetup {
-        vfs,
-        selected_model: selected_model(cli.model.as_deref()),
-        args: cli.args,
-        input_text,
-        ..RunSetup::new(
-            Arc::new(ProgressRecorder {
-                verbose: cli.verbose,
-            }),
-            Arc::new(GatewayBroker::new(endpoint, key)),
-        )
-    };
+    let mut setup = RunSetup::new(
+        ProgressRecorder {
+            verbose: cli.verbose,
+        },
+        GatewayBroker::new(endpoint, key),
+        TokioTimer,
+    )
+    .args(cli.args);
+    if let Some(model) = selected_model(cli.model.as_deref()) {
+        setup = setup.selected_model(model);
+    }
     let harness = Harness::new(host, prompt, setup);
     let ctrl_c = tokio::spawn(cancel_on_ctrl_c(harness.control()));
     let report = harness.run().await;
     ctrl_c.abort();
     let report = report.with_context(|| format!("run the {name} prompt"))?;
 
-    let final_text = match report.result {
-        Ok(final_text) => final_text,
+    let text = match report.result {
+        Ok(text) => text,
         Err(error) if error.is_canceled() => return Err(Cancelled.into()),
         Err(error) => bail!("run failed ({}): {}", error.code.tag(), error.message),
-    };
-    let text = if declares_output {
-        report
-            .output
-            .map_err(|error| anyhow!("{}", error.message))
-            .context("the prompt did not produce its declared output")?
-    } else {
-        final_text
     };
     match &cli.output {
         Some(path) => {
@@ -246,59 +181,17 @@ async fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-/// Returns a fresh store holding each `--file` under its name.
-///
-/// # Errors
-/// Returns an error when a file cannot be read or stored.
-async fn seeded_store(files: &[StoreFile]) -> Result<VfsRef> {
-    let vfs = VfsRef::default();
-    if files.is_empty() {
-        return Ok(vfs);
-    }
-    let store = vfs
-        .acquire_store(Origin::new("runvil --file"))
-        .map_err(|error| anyhow!("{error}"))
-        .context("open the run's store")?;
-    for file in files {
-        let bytes = tokio::fs::read(&file.path)
-            .await
-            .with_context(|| format!("read --file {}", file.path.display()))?;
-        store
-            .write(&file.name, &bytes)
-            .map_err(|error| anyhow!("{error}"))
-            .with_context(|| format!("store --file {} as {}", file.path.display(), file.name))?;
-    }
-    Ok(vfs)
-}
+/// Holds a handle to the Host and drops it on a thread of its own, so the
+/// Host's last handle never drops inside the async runtime: the linked web
+/// Plugin owns a tokio runtime, which tokio refuses to drop there.
+struct OffRuntimeDrop(Option<Arc<Host>>);
 
-/// Returns the Host-wide services the Plugins read at install: the search
-/// provider `web/search` runs through, and the runtime `web` and the MCP
-/// servers spawn their work on.
-fn host_services(search: GatewaySearch) -> HostServices {
-    let mut services = HostServices::new();
-    // Two valid, distinct keys into an empty map, so neither call can be
-    // refused.
-    let _ = services.provide(&SEARCH_PROVIDER, Arc::new(search));
-    let _ = services.provide(&RUNTIME, Arc::new(tokio::runtime::Handle::current()));
-    services
-}
-
-/// Builds the Pack registry over the `web` Pack and the `mcp` Pack, with
-/// `servers`, the `mcpServers` object of the MCP file, as the latter's
-/// configuration. The built-in `subagents` comes with every registry.
-///
-/// A Plugin that inserts no Pack is reported to stderr; a run that declares
-/// its Pack under `uses:` then fails at startup naming it.
-fn pack_registry(services: &HostServices, servers: Value) -> PackRegistry {
-    let mut packs = PackRegistry::new();
-    if let Err(error) = plugin_web::install(&mut packs, Value::Null, services) {
-        eprintln!("warning: the web Plugin inserted no Pack: {error}");
+impl Drop for OffRuntimeDrop {
+    fn drop(&mut self) {
+        if let Some(host) = self.0.take() {
+            let _ = std::thread::spawn(move || drop(host)).join();
+        }
     }
-    let config = Value::Object(serde_json::Map::from_iter([("mcp".to_owned(), servers)]));
-    if let Err(error) = plugin_mcp::install(&mut packs, config, services) {
-        eprintln!("warning: the mcp Plugin inserted no Pack: {error}");
-    }
-    packs
 }
 
 /// Cancels the run on the first Ctrl-C.
@@ -311,16 +204,6 @@ async fn cancel_on_ctrl_c(control: RunControl) {
         Err(error) => {
             eprintln!("warning: cannot listen for Ctrl-C, run is not cancellable: {error}");
         }
-    }
-}
-
-/// Sleeps on tokio's timer.
-#[derive(Debug)]
-struct TokioTimer;
-
-impl Timer for TokioTimer {
-    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
-        Box::pin(tokio::time::sleep(duration))
     }
 }
 
@@ -442,15 +325,13 @@ mod tests {
 
     use clap::Parser;
 
-    use super::{Cli, StoreFile, gateway_origin, parse_store_file, prompt_name, selected_model};
+    use super::{Cli, gateway_origin, prompt_name, selected_model};
 
     #[test]
     fn parser_takes_the_prompt_and_every_option() {
         let cli = Cli::parse_from(["runvil", "prompts/agora-author-advocacy.md"]);
         assert_eq!(cli.prompt, Path::new("prompts/agora-author-advocacy.md"));
-        assert_eq!(cli.input, None);
-        assert_eq!(cli.files, []);
-        assert_eq!(cli.args, "");
+        assert_eq!(cli.args, "{}");
         assert_eq!(cli.output, None);
         assert_eq!(cli.model, None);
         assert_eq!(cli.mcp, None);
@@ -459,12 +340,6 @@ mod tests {
         let cli = Cli::parse_from([
             "runvil",
             "p.md",
-            "--input",
-            "paper.md",
-            "--file",
-            "scan.json=data/scan.json",
-            "--file",
-            "category.json=c.json",
             "--args",
             r#"{"id": "P2300R10"}"#,
             "--output",
@@ -475,20 +350,6 @@ mod tests {
             "mcp.json",
             "-v",
         ]);
-        assert_eq!(cli.input.as_deref(), Some(Path::new("paper.md")));
-        assert_eq!(
-            cli.files,
-            [
-                StoreFile {
-                    name: "scan.json".to_owned(),
-                    path: "data/scan.json".into()
-                },
-                StoreFile {
-                    name: "category.json".to_owned(),
-                    path: "c.json".into()
-                },
-            ]
-        );
         assert_eq!(cli.args, r#"{"id": "P2300R10"}"#);
         assert_eq!(cli.output.as_deref(), Some(Path::new("out.json")));
         assert_eq!(cli.model.as_deref(), Some("analyst"));
@@ -500,20 +361,6 @@ mod tests {
     fn parser_requires_a_prompt() {
         assert!(Cli::try_parse_from(["runvil"]).is_err());
         assert!(Cli::try_parse_from(["runvil", "p.md", "extra"]).is_err());
-    }
-
-    #[test]
-    fn store_file_needs_a_name_and_a_path() {
-        assert!(parse_store_file("scan.json").is_err());
-        assert!(parse_store_file("=scan.json").is_err());
-        assert!(parse_store_file("scan.json=").is_err());
-        assert_eq!(
-            parse_store_file("a.json=x=y.json"),
-            Ok(StoreFile {
-                name: "a.json".to_owned(),
-                path: "x=y.json".into()
-            })
-        );
     }
 
     #[test]

@@ -2,8 +2,8 @@
 
 `runvil` runs any runvil prompt from the command line through the
 runvil gateway. It is the generic form of `paperweight`: instead of one
-embedded prompt and a paper-store lookup, it takes any prompt file and any
-input file.
+embedded prompt and a paper-store lookup, it takes any prompt file and its
+arguments.
 
 Every run can declare these Packs under `uses:`:
 
@@ -17,8 +17,9 @@ Every run can declare these Packs under `uses:`:
 
 ## Build
 
-`runvil` builds against a runvil-harness checkout beside this repository,
-at `../runvil-harness`.
+`runvil` builds against a runvil-harness checkout and a runvil-plugin-web
+checkout beside this repository, at `../runvil-harness` and
+`../runvil-plugin-web`.
 
 ```
 cargo build --release
@@ -33,17 +34,13 @@ cargo build --release
 unset comes from the discovery file.
 
 ```
-runvil <PROMPT> [--input <PATH>] [--file <NAME=PATH>]... [--args <TEXT>] [--output <PATH>] [--model <ID>] [--mcp <PATH>] [--verbose]
+runvil <PROMPT> [--args <TEXT>] [--output <PATH>] [--model <ID>] [--mcp <PATH>] [--verbose]
 ```
 
-- `--input` is written to the prompt's declared `input:` file.
-- `--file NAME=PATH` puts the file at PATH in the run's store as NAME
-  before the run starts; repeat it for each file. A prompt that needs more
-  than its one `input:` file reads the others with `store.read`.
-- `--args` is the run's argument text: a JSON object for a prompt that
-  declares `args:`, or plain text.
-- The prompt's declared `output:` file goes to stdout, or to `--output`. A
-  prompt that declares no output writes the run's final text.
+- `--args` is the run's arguments, the text of one JSON object, which the
+  run checks against the prompt's `args:`. The default is `{}`.
+- The run's final text, the value the prompt returns, goes to stdout, or to
+  `--output`.
 - `--model` picks the gateway model; the default is the first chat model the
   gateway lists.
 - `--mcp` names the `mcp.json` file. Without it, `runvil` uses the first
@@ -67,7 +64,7 @@ Copy `mcp.example.json` to `mcp.json`, make sure `PAPER_MCP_TOKEN` is set,
 and run:
 
 ```
-runvil prompts/paper-category-classifier.md --args P4003R2
+runvil prompts/paper-category-classifier.md --args '{"paper": "P4003R2"}'
 ```
 
 `prompts/paper-dossier.md` is a tour of the prompt language. It reads a paper
